@@ -1,0 +1,73 @@
+source [file join [file dirname [info script]] common.tcl]
+
+# A client talking to a server here, which answers a command with $reply (%t: its tag) and closes.
+# Returns what the command came to, and whether that was before it timed out
+proc closing {reply cmd} { #<<<
+	set listen	[socket -server [list apply {{reply sock args} {
+		chan configure $sock -blocking 0 -buffering none -translation binary
+		chan event $sock readable [list apply {{reply sock} {
+			if {[gets $sock line] >= 0} {
+				puts -nonewline $sock [string map [list %t [lindex $line 0]] $reply]
+				close $sock
+			} elseif {[eof $sock]} {
+				close $sock
+			}
+		}} $reply $sock]
+		puts -nonewline $sock "* OK ready\r\n"
+	}} $reply] -myaddr 127.0.0.1 0]
+	try {
+		coroutine closing_client apply {{port cmd} {
+			set start	[clock milliseconds]
+			set code	[catch {
+				::jitc_imap::client instvar imap -host 127.0.0.1 -port $port -req_timeout 3.0
+				eval $cmd
+			} r o]
+			set ::closing_result	[list \
+				[if {$code} {dict get $o -errorcode} else {set code}] \
+				[expr {[clock milliseconds] - $start < 2000 ? "at once" : "timed out"}] \
+			]
+		}} [lindex [chan configure $listen -sockname] 2] $cmd
+		if {![info exists ::closing_result]} {vwait ::closing_result}
+		set ::closing_result
+	} finally {
+		close $listen
+		unset -nocomplain ::closing_result
+	}
+}
+
+#>>>
+
+set fetch	{$imap req "UID FETCH 5 (BODY.PEEK\[\])" {FETCH details {}}}
+
+test close-1.1 {EOF: a waiting command fails at once} -body { #<<<
+	closing "" {$imap req NOOP}
+} -result {{JITC_IMAP CLOSED} {at once}}
+#>>>
+test close-1.2 {EOF: so does one with handlers} -body { #<<<
+	closing "" $fetch
+} -result {{JITC_IMAP CLOSED} {at once}}
+#>>>
+test close-1.3 {EOF part way through a message} -body { #<<<
+	closing "* 1 FETCH (UID 5 BODY\[\] {1000}\r\nabc" $fetch
+} -result {{JITC_IMAP CLOSED} {at once}}
+#>>>
+test close-2.1 {BYE: a waiting command fails at once} -body { #<<<
+	closing "* BYE Too much\r\n" $fetch
+} -result {{JITC_IMAP CLOSED} {at once}}
+#>>>
+test close-2.2 {BYE: LOGOUT's own answer is still a success} -body { #<<<
+	closing "* BYE Bye\r\n%t OK Done\r\n" {$imap LOGOUT}
+} -result {0 {at once}}
+#>>>
+test close-3.1 {A command answered before the close gets its answer} -body { #<<<
+	closing "%t OK Done\r\n" {$imap req NOOP}
+} -result {0 {at once}}
+#>>>
+
+unset fetch
+rename closing {}
+
+::tcltest::cleanupTests
+return
+
+# vim: ft=tcl foldmethod=marker foldmarker=<<<,>>> ts=4 shiftwidth=4 noexpandtab

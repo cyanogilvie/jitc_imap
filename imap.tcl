@@ -142,6 +142,7 @@ namespace eval ::jitc_imap {
 			rxbuf
 			idseq
 			cmdwait
+			waiting
 			resp_text_code
 			resp_text
 			on
@@ -187,6 +188,7 @@ namespace eval ::jitc_imap {
 			my _reset_mailbox_state
 
 			array set cmdwait {}
+			array set waiting {}
 
 			set sock	[socket $host $port]
 			if {$port eq 993} {
@@ -232,13 +234,25 @@ namespace eval ::jitc_imap {
 		}
 
 		#>>>
+		method _fail_waiting {} { # The connection closed: resolve the commands still waiting for a response as errors <<<
+			# waiting, not [array names cmdwait]: that leaves out elements that only have a trace on them
+			foreach tag [array names waiting] {
+				unset waiting($tag)
+				set cmdwait($tag) {"IMAP connection collapsed" {-code error -errorcode {JITC_IMAP CLOSED} -level 0}}
+			}
+		}
+
+		#>>>
 		method _readable {} { #<<<
 			#log debug "_readable"
 			set chunk		[read $sock]
 			if {[eof $sock]} {
 				log debug "EOF on socket"
 				my _close_sock
-				if {$chunk eq {}} return
+				if {$chunk eq {}} {
+					my _fail_waiting
+					return
+				}
 			}
 
 			try {
@@ -250,15 +264,8 @@ namespace eval ::jitc_imap {
 				}
 			} trap {JITC_IMAP MORE} {} {
 				#log error "Trapped JITC_IMAP MORE, returning from _readable"
-				if {![info exists sock]} {
-					if {[array size cmdwait]} {
-						#log notice "Socket closed, resolving all waiting commands as errors"
-						foreach k [array names cmdwait] {
-							#log notice "Resolving command $k as error"
-							set cmdwait(k) {"IMAP connection collapsed" {-code TCL_ERROR -errorcode {JITC_IMAP CLOSED} -level 0}}
-						}
-					}
-				}
+				# Only once all that was received is parsed: LOGOUT's OK follows the BYE that closes the socket
+				if {![info exists sock]} {my _fail_waiting}
 			} trap {JITC_IMAP PARSE_FAILED}		{r o} - \
 			  trap {JITC_IMAP SYNTAX_ERROR}		{r o} - \
 			  trap {JITC_IMAP STACK_OVERFLOW}	{r o} {
@@ -518,6 +525,7 @@ namespace eval ::jitc_imap {
 
 			trace add command [info coroutine] delete $cleanup
 			trace add variable $fqvar write $writehandler
+			set waiting($tag)	{}
 			try {
 				set yo	{-level 0}
 				set yr	{}
@@ -555,6 +563,7 @@ namespace eval ::jitc_imap {
 					}
 				}
 			} finally {
+				unset -nocomplain waiting($tag)
 				trace remove command [info coroutine] delete $cleanup
 				{*}$cleanup
 			}
@@ -565,7 +574,12 @@ namespace eval ::jitc_imap {
 
 		#>>>
 		method wait id { #<<<
-			lassign [aio coro_vwait [namespace which -variable cmdwait]($id) $req_timeout] r o
+			set waiting($id)	{}
+			try {
+				lassign [aio coro_vwait [namespace which -variable cmdwait]($id) $req_timeout] r o
+			} finally {
+				unset -nocomplain waiting($id)
+			}
 			unset -nocomplain cmdwait($id)
 			#log debug "vwait [namespace which -variable cmdwait]($id) returned: r: ($r). o: ($o)"
 			return -options $o $r
