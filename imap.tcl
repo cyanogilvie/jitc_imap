@@ -493,7 +493,13 @@ namespace eval ::jitc_imap {
 		#>>>
 		method has_cap cap { expr {$cap in $capability} }
 		method id {} {format a%04d [incr idseq]}
-		method writeline cmd { puts -nonewline $sock "[set id [my id]] $cmd\r\n"; set id }
+		method writeline cmd { #<<<
+			if {![info exists sock]} {throw {JITC_IMAP CLOSED} "IMAP connection collapsed"}
+			puts -nonewline $sock "[set id [my id]] $cmd\r\n"
+			set id
+		}
+
+		#>>>
 		method req {cmd {untagged_handlers {}}} { #<<<
 			set tag	[my writeline $cmd]
 			if {$untagged_handlers eq {}} {return [my wait $tag]}

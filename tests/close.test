@@ -63,6 +63,13 @@ test close-3.1 {A command answered before the close gets its answer} -body { #<<
 	closing "%t OK Done\r\n" {$imap req NOOP}
 } -result {0 {at once}}
 #>>>
+test close-4.1 {A command after the close} -body { #<<<
+	closing "" {
+		catch {$imap req NOOP}
+		$imap req NOOP
+	}
+} -result {{JITC_IMAP CLOSED} {at once}}
+#>>>
 
 unset fetch
 rename closing {}
